@@ -46,9 +46,17 @@ impl ChannelManager {
         id
     }
 
-    /// Checks if a room with the specified UUID currently exists.
+    /// Checks if a room with the specified UUID (or a valid single-use temporary UUID) currently exists.
     pub fn channel_exists(&self, id: Uuid) -> bool {
-        self.channels.contains_key(&id)
+        if self.channels.contains_key(&id) {
+            return true;
+        }
+
+        if let Some(real_id) = self.temp_ids.get(&id) {
+            return self.channels.contains_key(&*real_id);
+        }
+
+        false
     }
 
     /// Marks a channel as active by resetting its inactivity timestamp to 0.
@@ -71,6 +79,7 @@ impl ChannelManager {
         }
     }
 
+    /// Creates a single-use temporary UUID that maps to an existing room.
     pub fn create_temp_uuid(&self, id: Uuid) -> Result<Uuid, DaianaError> {
         if self.channels.contains_key(&id) {
             let uuid = Uuid::new_v4();
@@ -81,23 +90,23 @@ impl ChannelManager {
         }
     }
 
-    /// Adds a connected [`Client`] to the specified room.
+    /// Adds a connected [`Client`] to the specified room (accepting either a normal room UUID
+    /// or a single-use temporary UUID, which is atomically consumed).
     ///
-    /// Returns [`DaianaError::MaximumClientsReached`] if the room is at capacity,
+    /// Returns the resolved real room [`Uuid`] on success,
+    /// [`DaianaError::MaximumClientsReached`] if the room is at capacity,
     /// or [`DaianaError::InvalidRoomId`] if the room does not exist.
-    pub fn insert_client(&self, id: Uuid, client: Client) -> Result<(), DaianaError> {
-        let uuid = self
-            .temp_ids
-            .get(&id)
-            .map(|original| *original)
-            .unwrap_or(id);
-
-        if self.temp_ids.contains_key(&id) {
-            self.temp_ids.remove(&id);
-        }
+    pub fn insert_client(&self, id: Uuid, client: Client) -> Result<Uuid, DaianaError> {
+        let (uuid, was_temp) = match self.temp_ids.remove(&id) {
+            Some((_, original)) => (original, true),
+            None => (id, false),
+        };
 
         if let Some(mut channel) = self.channels.get_mut(&uuid) {
             if channel.clients.len() >= self.max_clients_on_room as usize {
+                if was_temp {
+                    self.temp_ids.insert(id, uuid);
+                }
                 return Err(DaianaError::MaximumClientsReached);
             }
 
@@ -106,7 +115,7 @@ impl ChannelManager {
             }
 
             channel.clients.push(client);
-            Ok(())
+            Ok(uuid)
         } else {
             Err(DaianaError::InvalidRoomId)
         }
@@ -158,6 +167,9 @@ impl ChannelManager {
             }
             keep
         });
+
+        self.temp_ids
+            .retain(|_temp_id, real_id| self.channels.contains_key(real_id));
     }
 
     /// Retrieves a specific client from a room by client UUID.
@@ -249,5 +261,28 @@ mod tests {
             manager.clear_clients(fake_id),
             Err(DaianaError::InvalidRoomId)
         ));
+    }
+
+    #[test]
+    fn test_temp_uuid_lifecycle_and_cleanup() {
+        let manager = ChannelManager::new();
+        let room_id = manager.create_channel();
+
+        let temp_id = manager
+            .create_temp_uuid(room_id)
+            .expect("Should create temp UUID for existing room");
+        assert_ne!(temp_id, room_id);
+        assert!(manager.channel_exists(temp_id));
+
+        assert!(matches!(
+            manager.create_temp_uuid(Uuid::new_v4()),
+            Err(DaianaError::InvalidRoomId)
+        ));
+
+        // Cleaning up empty rooms immediately (timeout 0) should also remove orphaned temp UUIDs.
+        manager.clean_empty_channels(0);
+        assert!(!manager.channel_exists(room_id));
+        assert!(!manager.channel_exists(temp_id));
+        assert!(manager.temp_ids.is_empty());
     }
 }

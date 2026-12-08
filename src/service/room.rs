@@ -33,22 +33,17 @@ async fn connect_ws(
     stream: web::Payload,
 ) -> Result<HttpResponse, DaianaError> {
     let id = path.into_inner().0;
-    let room_uuid = Uuid::parse_str(&id).map_err(|_| DaianaError::InvalidRoomId)?;
+    let requested_uuid = Uuid::parse_str(&id).map_err(|_| DaianaError::InvalidRoomId)?;
 
     {
         let channel_manager = &state.channel_manager;
 
-        if !channel_manager.channel_exists(room_uuid) {
+        if !channel_manager.channel_exists(requested_uuid) {
             return Err(DaianaError::InvalidRoomId);
         }
     }
 
     let client_uuid = Uuid::new_v4();
-
-    debug!(
-        "User with uuid: {}, connected to room {}",
-        client_uuid, room_uuid
-    );
 
     let (res, mut session, stream) = actix_ws::handle(&req, stream).map_err(|error| {
         error!("{}", error);
@@ -57,15 +52,15 @@ async fn connect_ws(
 
     let client = Client::new(client_uuid, session.clone());
 
-    {
+    let room_uuid = {
         let channel_manager = &state.channel_manager;
+        channel_manager.insert_client(requested_uuid, client)?
+    };
 
-        if !channel_manager.channel_exists(room_uuid) {
-            return Err(DaianaError::InvalidRoomId);
-        }
-
-        channel_manager.insert_client(room_uuid, client)?;
-    }
+    debug!(
+        "User with uuid: {}, connected to room {}",
+        client_uuid, room_uuid
+    );
 
     let mut stream = stream
         .aggregate_continuations()

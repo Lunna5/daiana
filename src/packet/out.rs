@@ -138,6 +138,9 @@ impl WsPacket {
                 Ok(WsPacket::ServerInfo { message: text })
             }
             OP_TEMP_CODE_RESPONSE => {
+                if data.remaining() < 16 {
+                    return Err(ParseError::IncompleteData);
+                }
                 let mut uuid_bytes = [0u8; 16];
                 data.copy_to_slice(&mut uuid_bytes);
                 Ok(WsPacket::TempCodeResponse {
@@ -231,5 +234,24 @@ mod tests {
         let data = Bytes::from_static(&[OP_SERVER_INFO, 0xFF, 0xFE]);
         let err = WsPacket::from_bytes(data).unwrap_err();
         assert_eq!(err, ParseError::InvalidUtf8);
+    }
+
+    #[test]
+    fn test_temp_code_response_roundtrip() {
+        let code = Uuid::new_v4();
+        let packet = WsPacket::TempCodeResponse { code };
+        let bytes = packet.to_bytes();
+        assert_eq!(bytes.len(), 17);
+        assert_eq!(bytes[0], OP_TEMP_CODE_RESPONSE);
+
+        let parsed = WsPacket::from_bytes(bytes).expect("Failed to parse temp code response");
+        assert_eq!(parsed, packet);
+    }
+
+    #[test]
+    fn test_temp_code_response_truncated() {
+        let data = Bytes::from_static(&[OP_TEMP_CODE_RESPONSE, 1, 2, 3]);
+        let err = WsPacket::from_bytes(data).unwrap_err();
+        assert_eq!(err, ParseError::IncompleteData);
     }
 }

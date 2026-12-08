@@ -69,7 +69,11 @@ impl WsInPacket {
                 buf.put_slice(payload);
                 buf.freeze()
             }
-            WsInPacket::CreateTempCode {} => BytesMut::with_capacity(1).freeze(),
+            WsInPacket::CreateTempCode {} => {
+                let mut buf = BytesMut::with_capacity(1);
+                buf.put_u8(IN_CREATE_TEMP_CODE);
+                buf.freeze()
+            }
         }
     }
 
@@ -252,6 +256,14 @@ mod tests {
         assert_eq!(
             WsInPacket::from_bytes(broadcast.to_bytes()).unwrap(),
             broadcast
+        );
+
+        let create_temp = WsInPacket::CreateTempCode {};
+        let create_temp_bytes = create_temp.to_bytes();
+        assert_eq!(create_temp_bytes.as_ref(), &[IN_CREATE_TEMP_CODE]);
+        assert_eq!(
+            WsInPacket::from_bytes(create_temp_bytes).unwrap(),
+            create_temp
         );
     }
 }
